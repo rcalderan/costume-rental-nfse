@@ -245,6 +245,41 @@ describe('NfseClientService', () => {
     });
   });
 
+  // E0532 (NT 009/2026): serviços 99.XX.XX não têm incidência de ISSQN —
+  // tribISSQN='4' é o único valor aceito e E0602 proíbe alíquota nesse caso.
+  it('emite tribISSQN=4 e omite a alíquota para serviço 99.XX.XX (não incidência)', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+    const request = Object.assign(buildRequest(), { cTribNac: '990101' });
+
+    await service.emitirNfse(request);
+
+    expect(fakeClient.emitted?.valores).toMatchObject({ tribISSQN: '4' });
+    expect(fakeClient.emitted?.valores).not.toHaveProperty('aliqIss');
+  });
+
+  it('deriva a não incidência do cTribNac do emitente quando o payload não informa', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient, {
+      ...sharedIssuer,
+      serviceCode: '990301',
+    });
+    const request = Object.assign(buildRequest(), { cTribNac: undefined });
+
+    await service.emitirNfse(request);
+
+    expect(fakeClient.emitted?.valores).toMatchObject({ tribISSQN: '4' });
+  });
+
+  it('não envia tribISSQN para serviço tributável fora da faixa 99.XX.XX', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+
+    await service.emitirNfse(buildRequest());
+
+    expect(fakeClient.emitted?.valores).not.toHaveProperty('tribISSQN');
+  });
+
   it('envia a IM do prestador quando o emitente habilita o envio (sendIm=true)', async () => {
     const fakeClient = new FakeNfseClient(authorizedResult);
     const service = createService(fakeClient, {
