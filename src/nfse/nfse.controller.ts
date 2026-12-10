@@ -37,7 +37,9 @@ export class NfseController {
   }
 
   @Post('cancel')
-  async cancelar(@Body() request: CancelarNfseRequest): Promise<CancelarNfseResponse> {
+  async cancelar(
+    @Body() request: CancelarNfseRequest,
+  ): Promise<CancelarNfseResponse> {
     this.logger.log(`cancelar: chave=${request.chaveAcesso}`);
     return this.nfseClient.cancelarNfse(request);
   }

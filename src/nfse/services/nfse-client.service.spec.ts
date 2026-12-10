@@ -64,7 +64,8 @@ class FakeNfseClient {
 
   cancelar(params: Record<string, unknown>): Promise<unknown> {
     this.cancelParams = params;
-    if (this.cancelResult instanceof Error) return Promise.reject(this.cancelResult);
+    if (this.cancelResult instanceof Error)
+      return Promise.reject(this.cancelResult);
     return Promise.resolve(this.cancelResult ?? cancelledResult);
   }
 
