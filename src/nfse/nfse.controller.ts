@@ -3,6 +3,7 @@ import { NfseClientService } from './services/nfse-client.service';
 import { EmitirNfseRequest } from './dto/emitir-nfse.request';
 import { ConsultarNfseRequest } from './dto/consultar-nfse.request';
 import { CancelarNfseRequest } from './dto/cancelar-nfse.request';
+import { CancelarNfseResponse } from './dto/cancelar-nfse.response';
 import { EmitirNfseResponse } from './dto/emitir-nfse.response';
 
 @Controller('nfse')
@@ -36,7 +37,7 @@ export class NfseController {
   }
 
   @Post('cancel')
-  async cancelar(@Body() request: CancelarNfseRequest): Promise<unknown> {
+  async cancelar(@Body() request: CancelarNfseRequest): Promise<CancelarNfseResponse> {
     this.logger.log(`cancelar: chave=${request.chaveAcesso}`);
     return this.nfseClient.cancelarNfse(request);
   }
