@@ -124,7 +124,9 @@ export class NfseClientService {
    * Receita (ex.: prazo municipal de cancelamento expirado) viram HTTP 422
    * com o motivo — o frontend exibe a mensagem sem warning prévio.
    */
-  async cancelarNfse(request: CancelarNfseRequest): Promise<CancelarNfseResponse> {
+  async cancelarNfse(
+    request: CancelarNfseRequest,
+  ): Promise<CancelarNfseResponse> {
     try {
       const issuer = await this.issuerService.getActive();
       const client = await this.getClient(issuer);
@@ -359,11 +361,22 @@ export class NfseClientService {
    * Sem isso o operador vê apenas o genérico E1235 e não consegue corrigir.
    */
   private withReceitaDetails(error: unknown, message: string): string {
-    const mensagens = (error as { mensagens?: readonly { codigo: string; descricao: string; complemento?: string }[] })
-      ?.mensagens;
+    const mensagens = (
+      error as {
+        mensagens?: readonly {
+          codigo: string;
+          descricao: string;
+          complemento?: string;
+        }[];
+      }
+    )?.mensagens;
     if (!mensagens || mensagens.length === 0) return message;
     const detalhes = mensagens
-      .map((m) => (m.complemento ? `[${m.codigo}] ${m.descricao} — ${m.complemento}` : `[${m.codigo}] ${m.descricao}`))
+      .map((m) =>
+        m.complemento
+          ? `[${m.codigo}] ${m.descricao} — ${m.complemento}`
+          : `[${m.codigo}] ${m.descricao}`,
+      )
       .join(' | ');
     return `Rejeição da Receita: ${detalhes}`;
   }
