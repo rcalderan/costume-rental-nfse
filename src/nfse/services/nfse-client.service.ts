@@ -10,14 +10,18 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { existsSync, readFileSync } from 'node:fs';
 import type {
+  CancelarResult,
   EmitirParams,
   EmitirResult,
   IndicadorTotalTributos,
+  JustificativaCancelamento,
   OpcaoSimplesNacional,
   RegimeApuracaoSimplesNacional,
   TomadorInput,
   ValoresInput,
 } from 'open-nfse';
+import { CancelarNfseRequest } from '../dto/cancelar-nfse.request';
+import { CancelarNfseResponse } from '../dto/cancelar-nfse.response';
 import { EmitirNfseRequest } from '../dto/emitir-nfse.request';
 import { EmitirNfseResponse } from '../dto/emitir-nfse.response';
 import { PostgresDpsCounterService } from './postgres-dps-counter.service';
@@ -42,6 +46,9 @@ const FISCAL_VALIDATION_ERRORS = new Set([
   'XsdValidationError',
   'InvalidCpfError',
   'InvalidCnpjError',
+  'InvalidChaveAcessoError',
+  'InvalidEventoPedidoIdParamError',
+  'InvalidLayoutError',
 ]);
 const TRANSIENT_ERRORS = new Set([
   'NetworkError',
@@ -53,7 +60,12 @@ const TRANSIENT_ERRORS = new Set([
 interface NfseClientInstance {
   fetchByChave: (chave: string) => Promise<unknown>;
   emitir: (params: EmitirParams) => Promise<EmitirResult>;
-  cancelar: (params: unknown) => Promise<unknown>;
+  cancelar: (params: {
+    chaveAcesso: string;
+    autor: { CNPJ: string };
+    cMotivo: JustificativaCancelamento;
+    xMotivo: string;
+  }) => Promise<CancelarResult>;
   close: () => Promise<void>;
 }
 
@@ -107,10 +119,39 @@ export class NfseClientService {
     }
   }
 
-  async cancelarNfse(params: unknown): Promise<unknown> {
-    const issuer = await this.issuerService.getActive();
-    const client = await this.getClient(issuer);
-    return client.cancelar(params);
+  /**
+   * Cancela uma NFS-e autorizada via evento 101101. Rejeições permanentes da
+   * Receita (ex.: prazo municipal de cancelamento expirado) viram HTTP 422
+   * com o motivo — o frontend exibe a mensagem sem warning prévio.
+   */
+  async cancelarNfse(
+    request: CancelarNfseRequest,
+  ): Promise<CancelarNfseResponse> {
+    try {
+      const issuer = await this.issuerService.getActive();
+      const client = await this.getClient(issuer);
+      const result = await client.cancelar({
+        chaveAcesso: request.chaveAcesso,
+        autor: { CNPJ: issuer.cnpj },
+        cMotivo: (request.cMotivo ?? '1') as JustificativaCancelamento,
+        xMotivo: request.justificativa,
+      });
+      if (result.status === 'retry_pending') {
+        return {
+          status: 'PENDING',
+          processingDate: result.pending.lastAttemptAt,
+        };
+      }
+      const infEvento = result.evento.evento.infEvento;
+      return {
+        status: 'CANCELLED',
+        cancelProtocol: infEvento.Id,
+        cancelledAt: result.evento.dataHoraProcessamento,
+        eventXml: result.evento.xmlEvento,
+      };
+    } catch (error: unknown) {
+      throw this.mapEmissionError(error);
+    }
   }
 
   private assertServiceCode(
@@ -161,13 +202,32 @@ export class NfseClientService {
       servico: {
         cTribNac: request.cTribNac ?? issuer.serviceCode,
         cNBS: request.cNBS ?? issuer.nbsCode,
-        descricao: (request.descricaoServico ?? issuer.serviceDescription)!,
+        descricao: this.sanitizeTsString(
+          (request.descricaoServico ?? issuer.serviceDescription)!,
+        ),
         codMunicipioPrestacao:
           request.codigoMunicipioPrestacao ?? issuer.municipalityCode,
       },
       valores: this.toValores(request, issuer),
       tomador,
     };
+  }
+
+  /**
+   * O tipo TSString do XSD nacional da NFS-e aceita apenas caracteres no
+   * intervalo space-U+00FF ([!-ÿ]). Pontuação tipográfica comum (travessão,
+   * aspas curvas, reticências) fica fora desse intervalo e derruba a emissão
+   * com a rejeição genérica E1235 (falha de esquema XML) — por isso a troca
+   * por equivalentes ASCII acontece aqui, não no caller.
+   */
+  private sanitizeTsString(value: string): string {
+    return value
+      .replace(/[–—]/g, '-')
+      .replace(/[‘’]/g, "'")
+      .replace(/[“”]/g, '"')
+      .replace(/…/g, '...')
+      .replace(/[^ -ÿ]/g, '')
+      .trim();
   }
 
   private toValores(
@@ -281,7 +341,9 @@ export class NfseClientService {
       );
     }
     if (FISCAL_VALIDATION_ERRORS.has(name)) {
-      return new UnprocessableEntityException(message);
+      return new UnprocessableEntityException(
+        this.withReceitaDetails(error, message),
+      );
     }
     if (TRANSIENT_ERRORS.has(name)) {
       return new ServiceUnavailableException(
@@ -291,6 +353,32 @@ export class NfseClientService {
     return new InternalServerErrorException(
       'Falha interna ao preparar a emissão da NFS-e. Consulte os logs do serviço.',
     );
+  }
+
+  /**
+   * ReceitaRejectionError carrega `mensagens` com `complemento` — é lá que o
+   * SEFIN detalha a violação exata do schema (ex.: "cvc-pattern-valid: ...").
+   * Sem isso o operador vê apenas o genérico E1235 e não consegue corrigir.
+   */
+  private withReceitaDetails(error: unknown, message: string): string {
+    const mensagens = (
+      error as {
+        mensagens?: readonly {
+          codigo: string;
+          descricao: string;
+          complemento?: string;
+        }[];
+      }
+    )?.mensagens;
+    if (!mensagens || mensagens.length === 0) return message;
+    const detalhes = mensagens
+      .map((m) =>
+        m.complemento
+          ? `[${m.codigo}] ${m.descricao} — ${m.complemento}`
+          : `[${m.codigo}] ${m.descricao}`,
+      )
+      .join(' | ');
+    return `Rejeição da Receita: ${detalhes}`;
   }
 
   private logEmissionError(error: unknown): void {
@@ -330,11 +418,15 @@ export class NfseClientService {
 
     const openNfse = (await import('open-nfse')) as unknown as OpenNfseModule;
     const pfx = readFileSync(issuer.certificatePath);
+    // Layout nt009 obrigatório: desde a virada em produção/homologação o Sistema
+    // Nacional rejeita DPS no layout antigo com E1235 (finNFSe/cMotivoEmisTI
+    // ausentes). NT 009/2026.
     const client = new openNfse.NfseClient({
       ambiente:
         ambiente === 1
           ? openNfse.Ambiente.Producao
           : openNfse.Ambiente.ProducaoRestrita,
+      layout: 'nt009',
       certificado: { pfx, password: issuer.certificatePassword },
       dpsCounter: this.dpsCounter,
       retryStore: this.retryStore,

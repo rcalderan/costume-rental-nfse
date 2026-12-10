@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import type { EmitirParams, EmitirResult } from 'open-nfse';
+import { CancelarNfseRequest } from '../dto/cancelar-nfse.request';
 import { EmitirNfseRequest } from '../dto/emitir-nfse.request';
 import { NfseClientService } from './nfse-client.service';
 import { PostgresDpsCounterService } from './postgres-dps-counter.service';
@@ -44,8 +45,12 @@ class FakeSharedFiscalIssuerService {
 
 class FakeNfseClient {
   emitted?: EmitirParams;
+  cancelParams?: Record<string, unknown>;
 
-  constructor(private readonly result: EmitirResult | Error) {}
+  constructor(
+    private readonly result: EmitirResult | Error,
+    private readonly cancelResult?: unknown,
+  ) {}
 
   emitir(params: EmitirParams): Promise<EmitirResult> {
     this.emitted = params;
@@ -57,14 +62,33 @@ class FakeNfseClient {
     return Promise.resolve({});
   }
 
-  cancelar(): Promise<unknown> {
-    return Promise.resolve({});
+  cancelar(params: Record<string, unknown>): Promise<unknown> {
+    this.cancelParams = params;
+    if (this.cancelResult instanceof Error)
+      return Promise.reject(this.cancelResult);
+    return Promise.resolve(this.cancelResult ?? cancelledResult);
   }
 
   close(): Promise<void> {
     return Promise.resolve();
   }
 }
+
+const cancelledResult = {
+  status: 'ok',
+  evento: {
+    xmlEvento: '<eventoCanc/>',
+    dataHoraProcessamento: new Date('2026-09-13T16:00:00Z'),
+    evento: {
+      infEvento: { Id: 'EV101101000001' },
+    },
+  },
+};
+
+const retryCancelResult = {
+  status: 'retry_pending',
+  pending: { lastAttemptAt: new Date('2026-09-13T15:30:00Z') },
+};
 
 const authorizedResult = {
   status: 'ok',
@@ -278,6 +302,90 @@ describe('NfseClientService', () => {
 
     await expect(service.emitirNfse(buildRequest())).rejects.toMatchObject({
       status: 422,
+    });
+  });
+
+  it('normaliza pontuação tipográfica fora do range TSString da NFS-e (E1235)', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+    const request = Object.assign(buildRequest(), {
+      descricaoServico: 'Locação de roupas — Contrato 201206-1, “parcela” 1…',
+    });
+
+    await service.emitirNfse(request);
+
+    expect(fakeClient.emitted?.servico.descricao).toBe(
+      'Locação de roupas - Contrato 201206-1, "parcela" 1...',
+    );
+  });
+
+  it('preserva acentos Latin-1 válidos na descrição do serviço', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+    const request = Object.assign(buildRequest(), {
+      descricaoServico: 'Serviço de Locação de Roupas — Ítália ção',
+    });
+
+    await service.emitirNfse(request);
+
+    expect(fakeClient.emitted?.servico.descricao).toBe(
+      'Serviço de Locação de Roupas - Ítália ção',
+    );
+  });
+
+  it('cancela montando CancelarParams com autor do emitente e motivo padrão', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+    const request = Object.assign(new CancelarNfseRequest(), {
+      chaveAcesso: '12345678901234567890123456789012345678901234567890',
+      justificativa: 'Desistência do contrato de locação',
+    });
+
+    const response = await service.cancelarNfse(request);
+
+    expect(fakeClient.cancelParams).toEqual({
+      chaveAcesso: '12345678901234567890123456789012345678901234567890',
+      autor: { CNPJ: '08299621000120' },
+      cMotivo: '1',
+      xMotivo: 'Desistência do contrato de locação',
+    });
+    expect(response).toEqual({
+      status: 'CANCELLED',
+      cancelProtocol: 'EV101101000001',
+      cancelledAt: new Date('2026-09-13T16:00:00Z'),
+      eventXml: '<eventoCanc/>',
+    });
+  });
+
+  it('retorna 422 quando a Receita rejeita o cancelamento (prazo expirado)', async () => {
+    const service = createService(
+      new FakeNfseClient(
+        authorizedResult,
+        namedError('ReceitaRejectionError', 'Prazo de cancelamento expirado'),
+      ),
+    );
+    const request = Object.assign(new CancelarNfseRequest(), {
+      chaveAcesso: '12345678901234567890123456789012345678901234567890',
+      justificativa: 'Desistência do contrato de locação',
+    });
+
+    await expect(service.cancelarNfse(request)).rejects.toMatchObject({
+      status: 422,
+    });
+  });
+
+  it('retorna PENDING quando o cancelamento fica pendente de retry', async () => {
+    const service = createService(
+      new FakeNfseClient(authorizedResult, retryCancelResult),
+    );
+    const request = Object.assign(new CancelarNfseRequest(), {
+      chaveAcesso: '12345678901234567890123456789012345678901234567890',
+      justificativa: 'Desistência do contrato de locação',
+    });
+
+    await expect(service.cancelarNfse(request)).resolves.toEqual({
+      status: 'PENDING',
+      processingDate: new Date('2026-09-13T15:30:00Z'),
     });
   });
 });
