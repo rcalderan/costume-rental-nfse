@@ -17,6 +17,7 @@ import type {
   JustificativaCancelamento,
   OpcaoSimplesNacional,
   RegimeApuracaoSimplesNacional,
+  TipoTribISSQN,
   TomadorInput,
   ValoresInput,
 } from 'open-nfse';
@@ -124,7 +125,9 @@ export class NfseClientService {
    * Receita (ex.: prazo municipal de cancelamento expirado) viram HTTP 422
    * com o motivo — o frontend exibe a mensagem sem warning prévio.
    */
-  async cancelarNfse(request: CancelarNfseRequest): Promise<CancelarNfseResponse> {
+  async cancelarNfse(
+    request: CancelarNfseRequest,
+  ): Promise<CancelarNfseResponse> {
     try {
       const issuer = await this.issuerService.getActive();
       const client = await this.getClient(issuer);
@@ -232,8 +235,10 @@ export class NfseClientService {
     request: EmitirNfseRequest,
     issuer: SharedFiscalIssuer,
   ): ValoresInput {
+    const semIncidencia = this.semIncidenciaIssqn(request, issuer);
     const valores: ValoresInput = {
       vServ: request.vServ,
+      ...(semIncidencia ? { tribISSQN: '4' as TipoTribISSQN } : {}),
       ...this.aliquotaIss(request, issuer),
     };
     if (issuer.simpleNationalOption === ('2' as OpcaoSimplesNacional)) {
@@ -268,10 +273,24 @@ export class NfseClientService {
   // diferenciada) não podem informar alíquota — ela é parametrizada pelo
   // Sistema Nacional. Emitir `undefined` omite o <pAliq> do XML; qualquer
   // valor definido (inclusive 0) serializa o campo e é rejeitado.
+  // E0532 (NT 009/2026): serviços 99.XX.XX não têm incidência de ISSQN e o
+  // Sistema Nacional só aceita tribISSQN='4' para eles — não há escolha do
+  // operador, então a derivação é automática a partir do cTribNac vigente.
+  private semIncidenciaIssqn(
+    request: EmitirNfseRequest,
+    issuer: SharedFiscalIssuer,
+  ): boolean {
+    const cTribNac = request.cTribNac ?? issuer.serviceCode;
+    return cTribNac.startsWith('99');
+  }
+
   private aliquotaIss(
     request: EmitirNfseRequest,
     issuer: SharedFiscalIssuer,
   ): { aliqIss?: number } {
+    // E0602: tribISSQN 2/3/4 (imune/exportação/não-incidência) proíbe alíquota
+    // — inclusive 0, que serializaria o <pAliq> e derrubaria a emissão.
+    if (this.semIncidenciaIssqn(request, issuer)) return {};
     const mei = issuer.simpleNationalOption === ('2' as OpcaoSimplesNacional);
     const meEppSimples =
       issuer.simpleNationalOption === ('3' as OpcaoSimplesNacional) &&
@@ -359,11 +378,22 @@ export class NfseClientService {
    * Sem isso o operador vê apenas o genérico E1235 e não consegue corrigir.
    */
   private withReceitaDetails(error: unknown, message: string): string {
-    const mensagens = (error as { mensagens?: readonly { codigo: string; descricao: string; complemento?: string }[] })
-      ?.mensagens;
+    const mensagens = (
+      error as {
+        mensagens?: readonly {
+          codigo: string;
+          descricao: string;
+          complemento?: string;
+        }[];
+      }
+    )?.mensagens;
     if (!mensagens || mensagens.length === 0) return message;
     const detalhes = mensagens
-      .map((m) => (m.complemento ? `[${m.codigo}] ${m.descricao} — ${m.complemento}` : `[${m.codigo}] ${m.descricao}`))
+      .map((m) =>
+        m.complemento
+          ? `[${m.codigo}] ${m.descricao} — ${m.complemento}`
+          : `[${m.codigo}] ${m.descricao}`,
+      )
       .join(' | ');
     return `Rejeição da Receita: ${detalhes}`;
   }
