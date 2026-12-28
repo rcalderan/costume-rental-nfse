@@ -1,12 +1,35 @@
+import 'reflect-metadata';
+import { Type } from 'class-transformer';
 import {
+  ArrayMaxSize,
+  IsArray,
   IsEmail,
   IsNotEmpty,
   IsNumber,
   IsOptional,
   IsString,
   Matches,
+  MaxLength,
   Min,
+  ValidateNested,
 } from 'class-validator';
+
+export class BemMovelRequest {
+  @IsString()
+  @Matches(/^\d{8}$/, { message: 'ncm deve conter 8 dígitos numéricos' })
+  ncm!: string;
+
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(150)
+  descricao!: string;
+
+  @IsString()
+  @Matches(/^[1-9]\d{0,2}$/, {
+    message: 'quantidade deve ser inteiro de 1 a 999',
+  })
+  quantidade!: string;
+}
 
 export class EmitirNfseRequest {
   /**
@@ -76,4 +99,30 @@ export class EmitirNfseRequest {
   @IsOptional()
   @IsEmail()
   emailTomador?: string;
+
+  /**
+   * Bens móveis locados (IBSCBS/bensMoveis). Obrigatório quando cTribNac é
+   * 990401 (E0963, NT 009/2026) e proibido para outros códigos (E0967).
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(1000)
+  @ValidateNested({ each: true })
+  @Type(() => BemMovelRequest)
+  bensMoveis?: BemMovelRequest[];
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{3}$/)
+  cstIbsCbs?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{6}$/)
+  cClassTrib?: string;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^\d{6}$/)
+  cIndOp?: string;
 }

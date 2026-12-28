@@ -278,6 +278,80 @@ describe('NfseClientService', () => {
     await service.emitirNfse(buildRequest());
 
     expect(fakeClient.emitted?.valores).not.toHaveProperty('tribISSQN');
+    expect(fakeClient.emitted).not.toHaveProperty('ibsCbs');
+  });
+
+  // E0963 (NT 009/2026): 99.04.01 exige IBSCBS/bensMoveis com NCM, descrição e quantidade.
+  it('envia grupo ibsCbs com bensMoveis e defaults oficiais para cTribNac 990401', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient, {
+      ...sharedIssuer,
+      serviceCode: '990401',
+      nbsCode: undefined,
+    });
+    const request = Object.assign(buildRequest(), {
+      cTribNac: undefined,
+      bensMoveis: [
+        {
+          ncm: '95059000',
+          descricao: 'Fantasia Homem-Aranha — tam M',
+          quantidade: '1',
+        },
+      ],
+    });
+
+    await service.emitirNfse(request);
+
+    expect(fakeClient.emitted?.servico.cNBS).toBe('111026000');
+    expect(fakeClient.emitted?.valores).toMatchObject({ tribISSQN: '4' });
+    expect(fakeClient.emitted?.valores).not.toHaveProperty('aliqIss');
+    expect(fakeClient.emitted).toMatchObject({
+      ibsCbs: {
+        cIndOp: '010101',
+        classificacao: { CST: '000', cClassTrib: '000001' },
+        bensMoveis: [
+          {
+            ncm: '95059000',
+            descricao: 'Fantasia Homem-Aranha - tam M',
+            quantidade: '1',
+          },
+        ],
+      },
+    });
+  });
+
+  it('rejeita com 422 emissão 990401 sem bensMoveis (E0963)', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+    const request = Object.assign(buildRequest(), { cTribNac: '990401' });
+
+    await expect(service.emitirNfse(request)).rejects.toMatchObject({
+      status: 422,
+    });
+  });
+
+  it('permite sobrescrever CST, cClassTrib e cIndOp no payload para 990401', async () => {
+    const fakeClient = new FakeNfseClient(authorizedResult);
+    const service = createService(fakeClient);
+    const request = Object.assign(buildRequest(), {
+      cTribNac: '990401',
+      cNBS: '1.1102.60.00',
+      cstIbsCbs: '000',
+      cClassTrib: '000001',
+      cIndOp: '010103',
+      bensMoveis: [{ ncm: '62031200', descricao: 'Terno', quantidade: '2' }],
+    });
+
+    await service.emitirNfse(request);
+
+    expect(fakeClient.emitted?.servico.cNBS).toBe('111026000');
+    expect(fakeClient.emitted).toMatchObject({
+      ibsCbs: {
+        cIndOp: '010103',
+        classificacao: { CST: '000', cClassTrib: '000001' },
+        bensMoveis: [{ ncm: '62031200', descricao: 'Terno', quantidade: '2' }],
+      },
+    });
   });
 
   it('envia a IM do prestador quando o emitente habilita o envio (sendIm=true)', async () => {

@@ -13,6 +13,7 @@ import type {
   CancelarResult,
   EmitirParams,
   EmitirResult,
+  IbsCbsInputNt009,
   IndicadorTotalTributos,
   JustificativaCancelamento,
   OpcaoSimplesNacional,
@@ -33,6 +34,12 @@ import {
 } from './shared-fiscal-issuer.service';
 
 type Ambiente = 1 | 2;
+
+const CTRIBNAC_BENS_MOVEIS = '990401';
+const DEFAULT_NBS_BENS_MOVEIS = '111026000';
+const DEFAULT_IBS_CBS_CST = '000';
+const DEFAULT_IBS_CBS_CLASS_TRIB = '000001';
+const DEFAULT_IBS_CBS_CINDOP = '010101';
 
 const CERTIFICATE_ERRORS = new Set([
   'CertificateError',
@@ -184,6 +191,12 @@ export class NfseClientService {
     issuer: SharedFiscalIssuer,
     tomador: TomadorInput | undefined,
   ): EmitirParams {
+    const cTribNac = request.cTribNac ?? issuer.serviceCode;
+    const ibsCbs = this.toIbsCbs(request, cTribNac);
+    const rawNbs = request.cNBS ?? issuer.nbsCode;
+    const cNBS =
+      rawNbs?.replace(/\D/g, '') ||
+      (cTribNac === CTRIBNAC_BENS_MOVEIS ? DEFAULT_NBS_BENS_MOVEIS : undefined);
     return {
       emitente: {
         cnpj: issuer.cnpj,
@@ -201,8 +214,8 @@ export class NfseClientService {
       },
       serie: issuer.series,
       servico: {
-        cTribNac: request.cTribNac ?? issuer.serviceCode,
-        cNBS: request.cNBS ?? issuer.nbsCode,
+        cTribNac,
+        cNBS,
         descricao: this.sanitizeTsString(
           (request.descricaoServico ?? issuer.serviceDescription)!,
         ),
@@ -211,6 +224,34 @@ export class NfseClientService {
       },
       valores: this.toValores(request, issuer),
       tomador,
+      ...(ibsCbs ? { ibsCbs } : {}),
+    } as EmitirParams;
+  }
+
+  // E0963 (NT 009/2026): locação de bens móveis (99.04.01) exige o grupo
+  // IBSCBS/bensMoveis. Os demais códigos 99.XX.XX proíbem bensMoveis (E0967).
+  private toIbsCbs(
+    request: EmitirNfseRequest,
+    cTribNac: string,
+  ): IbsCbsInputNt009 | undefined {
+    if (cTribNac !== CTRIBNAC_BENS_MOVEIS) return undefined;
+    const itens = request.bensMoveis;
+    if (!itens || itens.length === 0) {
+      throw new UnprocessableEntityException(
+        'O grupo bensMoveis é obrigatório para cTribNac 990401 (E0963). Esperado: lista com ncm (8 dígitos), descricao e quantidade.',
+      );
+    }
+    return {
+      cIndOp: request.cIndOp ?? DEFAULT_IBS_CBS_CINDOP,
+      classificacao: {
+        CST: request.cstIbsCbs ?? DEFAULT_IBS_CBS_CST,
+        cClassTrib: request.cClassTrib ?? DEFAULT_IBS_CBS_CLASS_TRIB,
+      },
+      bensMoveis: itens.map((item) => ({
+        ncm: item.ncm,
+        descricao: this.sanitizeTsString(item.descricao).slice(0, 150),
+        quantidade: item.quantidade,
+      })),
     };
   }
 
